@@ -1,41 +1,43 @@
-# Sum of all positive divisors for up to 128 integers below 2^62.
-# Trial-strip small primes, deterministic Miller-Rabin below 2^64,
-# exact isqrt for squares, Pollard-Brent (with restarts) for the rest.
-from math import gcd, isqrt
+# Exact sigma(x), x<2^62: trial strip, deterministic Miller-Rabin
+# below 2^64, Pollard-Brent split, sigma from prime exponents.
 import os
+from math import gcd, isqrt
 
-SMALL = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97)
-BASES = (2, 325, 9375, 28178, 450775, 9780504, 1795265022)  # exact < 2^64
-cache = {}
+sieve = bytearray(b"\x01") * 1001
+sieve[0:2] = b"\x00\x00"
+for i in range(2, 32):
+  if sieve[i]:
+    sieve[i*i::i] = b"\x00" * len(sieve[i*i::i])
+SMALL = [i for i, ok in enumerate(sieve) if ok]
+BASES = (2, 325, 9375, 28178, 450775, 9780504, 1795265022)
 
 def is_prime(n):
-  if n < 2:
-    return False
+  if n < 2: return False
+  for p in SMALL:
+    if p * p > n: return True
+    if n % p == 0: return n == p
   d, s = n - 1, 0
   while d % 2 == 0:
     d //= 2
     s += 1
   for a in BASES:
-    a %= n
-    if not a:
-      continue
+    if a % n == 0: continue
     x = pow(a, d, n)
-    if x in (1, n - 1):
-      continue
+    if x in (1, n - 1): continue
     for _ in range(s - 1):
       x = x * x % n
-      if x == n - 1:
-        break
+      if x == n - 1: break
     else:
       return False
   return True
 
-def split(n):
-  """A nontrivial factor of composite n, by Pollard-Brent."""
-  c = 0
-  while True:  # restart with a new constant if a cycle closes empty
-    c += 1
-    y, r, q, g = 2, 1, 1, 1
+def rho(n):
+  # Nontrivial factor; restart with new constant on failure.
+  for p in (2, 3):
+    if n % p == 0: return p
+  c = 1
+  while True:
+    y, r, g, q = 2, 1, 1, 1
     while g == 1:
       x = y
       for _ in range(r):
@@ -45,59 +47,56 @@ def split(n):
         ys = y
         for _ in range(min(128, r - k)):
           y = (y * y + c) % n
-          q = q * (x - y) % n
-        g, k = gcd(q, n), k + 128
+          q = q * abs(x - y) % n
+        g = gcd(q, n)
+        k += 128
       r *= 2
-    if g < n:
-      return g
-    g = 1  # backtrack through the last batch step by step
-    while g == 1:
-      ys = (ys * ys + c) % n
-      g = gcd(x - ys, n)
-    if g < n:
-      return g
+    if g == n:  # backtrack one step at a time
+      g = 1
+      while g == 1:
+        ys = (ys * ys + c) % n
+        g = gcd(abs(x - ys), n)
+    if g != n: return g
+    c += 1
 
-def factor(n, out):
-  """Append the prime factors of n, with multiplicity, to out."""
-  if n == 1:
-    return
+def factor(n, counts):
+  if n == 1: return
   if is_prime(n):
-    out.append(n)
+    counts[n] = counts.get(n, 0) + 1
     return
-  r = isqrt(n)
-  if r * r == n:  # root may be composite; factor it, never assume prime
-    f = []
-    factor(r, f)
-    out += f + f
+  root = isqrt(n)
+  if root * root == n:  # root may itself be composite
+    sub = {}
+    factor(root, sub)
+    for p, e in sub.items():
+      counts[p] = counts.get(p, 0) + 2 * e
     return
-  d = split(n)
-  factor(d, out)
-  factor(n // d, out)
+  d = rho(n)  # neither split part is assumed prime
+  factor(d, counts)
+  factor(n // d, counts)
 
-def sigma(n):
-  if n in cache:
-    return cache[n]
-  m, fac = n, []
+def sigma(x):
+  counts, n = {}, x
   for p in SMALL:
-    if p * p > m:
-      break
-    while m % p == 0:
-      fac.append(p)
-      m //= p
-  if m > 1:
-    factor(m, fac)
-  counts = {}
-  for p in fac:
-    counts[p] = counts.get(p, 0) + 1
+    if p * p > n: break
+    while n % p == 0:
+      counts[p] = counts.get(p, 0) + 1
+      n //= p
+  factor(n, counts)  # leftover factor
   total = 1
   for p, e in counts.items():
     total *= (p ** (e + 1) - 1) // (p - 1)
-  cache[n] = total
   return total
 
-name = os.listdir("/input")[0]
-data = open("/input/" + name).read().split()
-nums = map(int, data[1:1 + int(data[0])])
-os.makedirs("/output", exist_ok=True)
-with open("/output/" + name.rsplit(".", 1)[0] + ".out", "w") as f:
-  f.write("\n".join(str(sigma(n)) for n in nums) + "\n")
+def main():
+  name = sorted(f for f in os.listdir("/input") if f.endswith(".in"))[0]
+  nums = list(map(int, open("/input/" + name).read().split()))
+  cache, lines = {}, []
+  for x in nums[1:1 + nums[0]]:
+    if x not in cache: cache[x] = sigma(x)
+    lines.append(str(cache[x]))
+  os.makedirs("/output", exist_ok=True)
+  open("/output/" + name[:-3] + ".out", "w").write("\n".join(lines) + "\n")
+
+if __name__ == "__main__":
+  main()
